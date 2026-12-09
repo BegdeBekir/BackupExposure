@@ -16,6 +16,7 @@ import struct
 from . import __version__
 from . import _core as core
 from . import _http as http
+from . import _sensitive as sensitive
 
 # (port, product, tls, title regex) for web consoles
 CONSOLES = [
@@ -109,6 +110,104 @@ def rsync_access(host: str, module: str, timeout: float) -> str:
         return "error"
 
 
+# rsync file list (protocol 29: fixed-width fields, no compat flags). The daemon sends the list of the module's top level
+# and the transfer is abandoned right after it: names, sizes and dates only, no file content.
+XMIT_TOP_DIR, XMIT_SAME_MODE, XMIT_EXTENDED_FLAGS = 0x01, 0x02, 0x04
+XMIT_SAME_NAME, XMIT_LONG_NAME, XMIT_SAME_TIME = 0x20, 0x40, 0x80
+MPLEX_BASE = 7
+
+
+class MuxReader:
+    """Reads the MSG_DATA stream of a multiplexed rsync connection; other messages (errors, info) go to .messages."""
+
+    def __init__(self, s) -> None:
+        self.s, self.buf, self.messages = s, b"", []
+
+    def _raw(self, n: int) -> bytes:
+        out = b""
+        while len(out) < n:
+            ch = self.s.recv(n - len(out))
+            if not ch:
+                raise ConnectionError("rsync: connection closed")
+            out += ch
+        return out
+
+    def read(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            hdr = struct.unpack("<I", self._raw(4))[0]
+            tag, ln = (hdr >> 24) - MPLEX_BASE, hdr & 0xFFFFFF
+            data = self._raw(ln) if ln else b""
+            if tag == 0:
+                self.buf += data
+            else:
+                self.messages.append(data.decode("utf-8", "replace").strip())
+                if tag in (1, 3) and not self.buf and len(self.messages) > 5:
+                    raise ConnectionError("rsync: " + self.messages[-1])
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def u8(self) -> int:
+        return self.read(1)[0]
+
+    def i32(self) -> int:
+        return struct.unpack("<i", self.read(4))[0]
+
+    def longint(self) -> int:
+        v = self.i32()
+        return struct.unpack("<q", self.read(8))[0] if v == -1 else v
+
+
+def parse_flist(r: MuxReader, limit: int) -> list:
+    """[(name, kind, size, mtime)] from a protocol-29 file list (no uid / gid / devices / links were requested)."""
+    out, prev, mtime, mode = [], b"", 0, 0
+    while len(out) < limit:
+        flags = r.u8()
+        if flags == 0:
+            break
+        if flags & XMIT_EXTENDED_FLAGS:
+            flags |= r.u8() << 8
+        l1 = r.u8() if flags & XMIT_SAME_NAME else 0
+        l2 = r.i32() if flags & XMIT_LONG_NAME else r.u8()
+        if l1 > len(prev) or not 0 <= l2 < 65536:
+            raise ValueError("rsync: bad file-list entry")
+        name = prev[:l1] + r.read(l2)
+        prev = name
+        size = r.longint()
+        if not flags & XMIT_SAME_TIME:
+            mtime = r.i32()
+        if not flags & XMIT_SAME_MODE:
+            mode = r.i32() & 0xFFFFFFFF
+        kind = {0o040000: "dir", 0o100000: "file", 0o120000: "link"}.get(mode & 0o170000, "other")
+        out.append((name.decode("utf-8", "replace"), kind, size, mtime))
+    return out
+
+
+def rsync_list(host: str, module: str, timeout: float, limit: int = 200) -> list | None:
+    """Top-level entries of an anonymous module, or None when the daemon does not hand out a list."""
+    try:
+        with connect(host, 873, timeout) as s:
+            g = recv_line(s)
+            if not g.startswith("@RSYNCD:"):
+                return None
+            s.sendall(b"@RSYNCD: 29.0\n")
+            s.sendall(module.encode() + b"\n")
+            while True:
+                ln = recv_line(s)
+                if ln.startswith("@RSYNCD: OK"):
+                    break
+                if not ln or ln.startswith(("@ERROR", "@RSYNCD: AUTHREQD", "@RSYNCD: EXIT")):
+                    return None
+            for arg in ("--server", "--sender", "-d", ".", module + "/", ""):
+                s.sendall(arg.encode() + b"\n")
+            r = MuxReader(s)
+            r._raw(4)                                                      # checksum seed (sent before multiplexing)
+            s.sendall(b"\x00\x00\x00\x00")                                 # empty filter list
+            entries = parse_flist(r, limit)
+            return [e for e in entries if e[0] != "."]
+    except (OSError, ValueError, ConnectionError, struct.error, IndexError):
+        return None
+
+
 def ndmp_banner(host: str, port: int, timeout: float) -> dict | None:
     """NDMP agents send NDMP_NOTIFY_CONNECTION_STATUS (0x502) as soon as the TCP connection opens."""
     try:
@@ -168,8 +267,18 @@ def probe(host: str, args) -> list:
             proto, mods = r
             for name, comment in mods[:args.max_modules]:
                 access = rsync_access(host, name, t) if not args.no_module_check else ""
-                rows.append({"host": host, "port": 873, "product": "rsync daemon", "service": "rsync", "item": name,
-                             "access": access, "detail": comment, "protocol": proto})
+                row = {"host": host, "port": 873, "product": "rsync daemon", "service": "rsync", "item": name,
+                       "access": access, "detail": comment, "protocol": proto}
+                if access == "anonymous" and not getattr(args, "no_list", False):
+                    files = rsync_list(host, name, t)
+                    if files is not None:
+                        row["files"] = [{"name": n, "type": k, "size": sz, "mtime": mt} for n, k, sz, mt in files]
+                        row["sensitive"] = [{"name": n, "why": why} for n, k, sz, mt in files
+                                            for why in [sensitive.classify(n, k == "dir")] if why]
+                        top = ", ".join(n + ("/" if k == "dir" else "") for n, k, sz, mt in files[:8])
+                        row["detail"] = "; ".join(x for x in (comment, "%d entr%s: %s%s" % (
+                            len(files), "y" if len(files) == 1 else "ies", top, " ..." if len(files) > 8 else "")) if x)
+                rows.append(row)
             if not mods:
                 rows.append({"host": host, "port": 873, "product": "rsync daemon", "service": "rsync", "item": "",
                              "access": "", "detail": "module list empty (unlisted modules may still exist)", "protocol": proto})
@@ -211,11 +320,16 @@ def findings(rows: list) -> list[core.Finding]:
             listed = [r["item"] for r in rs if r["item"]]
             if anon:
                 out.append(core.Finding(host, 873, "backup-rsync-anonymous", "rsync modules readable without a password: %s" % ", ".join(anon),
-                                        "high", "The rsync daemon accepts these modules without authentication (%s). Anyone on the "
+                                        "critical" if any(r.get("sensitive") for r in rs) else "high", "The rsync daemon accepts these modules without authentication (%s). Anyone on the "
                                         "network can download them with 'rsync -av rsync://%s/%s/ .' — backup modules typically hold "
-                                        "database dumps, configuration and password files." % (
-                                            "; ".join("%s: %s" % (r["item"], r["detail"]) for r in rs if r["access"] == "anonymous"), host, anon[0]),
-                                        {"modules": anon, "all_modules": listed},
+                                        "database dumps, configuration and password files.%s" % (
+                                            "; ".join("%s: %s" % (r["item"], r["detail"]) for r in rs if r["access"] == "anonymous"), host, anon[0],
+                                            " Names worth a look at the top level: %s." % "; ".join(
+                                                "%s/%s (%s)" % (r["item"], x["name"], x["why"]) for r in rs for x in r.get("sensitive", [])[:10])
+                                            if any(r.get("sensitive") for r in rs) else ""),
+                                        {"modules": anon, "all_modules": listed,
+                                         "files": {r["item"]: [f["name"] for f in r.get("files", [])][:50] for r in rs if r.get("files")},
+                                         "sensitive": {r["item"]: r["sensitive"] for r in rs if r.get("sensitive")}},
                                         "Set 'auth users' and a 'secrets file' on every module, 'hosts allow' to the backup "
                                         "clients, and 'list = no' for modules nobody needs to see."))
             elif listed:
@@ -287,6 +401,7 @@ def parser():
                    help="skip check groups: rsync, veeam, ndmp, consoles, agents")
     g.add_argument("--max-modules", type=int, default=30, help="rsync modules checked per daemon (default %(default)s)")
     g.add_argument("--no-module-check", action="store_true", help="list rsync modules without asking for each one")
+    g.add_argument("--no-list", action="store_true", help="do not read the top-level file list of anonymous rsync modules")
     p.set_defaults(concurrency=32, timeout=4.0)
     return p
 

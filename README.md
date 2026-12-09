@@ -25,7 +25,7 @@ Step **57** of the internal network pentest toolkit — see [the full list](#the
 
 | Check | Severity | What it means |
 |---|---|---|
-| `backup-rsync-anonymous` | high | rsync modules readable without a password |
+| `backup-rsync-anonymous` | high/critical | rsync modules readable without a password (critical when the top level holds dumps, keys, disks or configs) |
 | `backup-veeam-exposed` | high | Veeam Backup & Replication service ports reachable |
 | `backup-ndmp-exposed` | medium | NDMP agent accepts connections |
 | `backup-console-exposed` | medium | Backup management console reachable (with its known pre-auth bug) |
@@ -37,6 +37,8 @@ Step **57** of the internal network pentest toolkit — see [the full list](#the
 * For each host: an rsync greeting, the module list and one module request per module (`--max-modules`, default 30);
   TCP connects to the Veeam, agent and NDMP ports; the NDMP greeting; one GET per console port.
 * `--skip rsync,veeam,ndmp,consoles,agents` leaves groups out; `--no-module-check` only lists rsync modules.
+* For every anonymous module the daemon's file list of the top level is read (names, sizes, dates — the transfer stops
+  right after the list, nothing is downloaded) and names like dumps, keys and virtual disks are flagged; `--no-list` skips it.
 * Ports identified by number alone (agents) are marked `identified by port` in the results.
 
 ## Install
@@ -90,6 +92,7 @@ LOW       10.77.0.50:9102   Bacula / Bareos ports reachable (9102)
 | `--skip` | check groups to leave out: rsync, veeam, ndmp, consoles, agents |
 | `--max-modules` | rsync modules asked per daemon (default 30) |
 | `--no-module-check` | list rsync modules without requesting them |
+| `--no-list` | do not read the top-level file list of anonymous modules |
 
 ### Common options
 

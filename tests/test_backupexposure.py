@@ -40,7 +40,7 @@ def readline(c):
 def rsyncd(c, listed=("dumps", "sysstate")):
     with c:
         c.sendall(GREETING)
-        assert readline(c).startswith("@RSYNCD: 31.0")
+        assert readline(c).startswith("@RSYNCD: ")
         mod = readline(c)
         if not mod:
             for m in listed:
@@ -129,3 +129,90 @@ def test_nothing_open(monkeypatch):
     redirect(monkeypatch, {})
     monkeypatch.setattr(cli, "web_title", lambda *a: None)
     assert cli.probe("10.0.0.5", args()) == []
+
+
+# --- top-level file list of an anonymous module (protocol 29; reply recorded from rsync 3.2.8 in the lab) -----------
+FLIST = bytes.fromhex(
+    "76b2196b7e00000719012e001000009073196bed41000018126572705f323032362d31322d30312e73716c12000000a173196ba4810000"
+    "1807636f6e66696773001000009073196bed41000018126572705f323032362d31322d30322e73716c12000000a173196ba48100009a0f"
+    "66696c657365727665722e76686478701101000000000000")
+
+
+def rsyncd29(c, seen=None):
+    with c:
+        c.sendall(GREETING)
+        hello, mod = readline(c), readline(c)
+        if mod != "dumps":
+            c.sendall(MODULES.get(mod, (b"", b"@ERROR: Unknown module\n"))[1])
+            return
+        c.sendall(b"@RSYNCD: OK\n")
+        argv = []
+        while True:
+            a = readline(c)
+            if not a:
+                break
+            argv.append(a)
+        if seen is not None:
+            seen.append((hello, argv))
+        c.sendall(FLIST[:4])
+        assert c.recv(4) == b"\x00" * 4
+        c.sendall(FLIST[4:])
+
+
+def test_rsync_list_recorded(monkeypatch):
+    seen = []
+    redirect(monkeypatch, {873: serve(lambda c: rsyncd29(c, seen))})
+    files = cli.rsync_list("10.0.0.5", "dumps", 2)
+    assert [(n, k, sz) for n, k, sz, mt in files] == [("erp_2026-12-01.sql", "file", 18), ("configs", "dir", 4096),
+                                                      ("erp_2026-12-02.sql", "file", 18), ("fileserver.vhdx", "file", 70000)]
+    assert seen == [("@RSYNCD: 29.0", ["--server", "--sender", "-d", ".", "dumps/"])]
+    assert cli.rsync_list("10.0.0.5", "sysstate", 2) is None
+
+
+def test_parse_flist_long_name_and_messages():
+    class S:
+        def __init__(self, data):
+            self.data = data
+
+        def recv(self, n):
+            out, self.data = self.data[:n], self.data[n:]
+            return out
+    name = b"x" * 300
+    entry = bytes([cli.XMIT_LONG_NAME]) + struct.pack("<i", len(name)) + name + struct.pack("<i", -1) + struct.pack("<q", 5 << 32)
+    entry += struct.pack("<ii", 0, 0o100600) + b"\x00"
+    info = b"skipping non-regular file"
+    stream = struct.pack("<I", ((cli.MPLEX_BASE + 2) << 24) | len(info)) + info
+    stream += struct.pack("<I", (cli.MPLEX_BASE << 24) | len(entry)) + entry
+    r = cli.MuxReader(S(stream))
+    assert cli.parse_flist(r, 10) == [("x" * 300, "file", 5 << 32, 0)] and r.messages == [info.decode()]
+
+
+def test_probe_lists_anonymous_module(monkeypatch):
+    def daemon(c):
+        c.settimeout(2)
+        c.sendall(GREETING)
+        hello = readline(c)
+        if hello.startswith("@RSYNCD: 29"):
+            mod = readline(c)
+            if mod == "dumps":
+                c.sendall(b"@RSYNCD: OK\n")
+                while readline(c):
+                    pass
+                c.sendall(FLIST[:4])
+                c.recv(4)
+                c.sendall(FLIST[4:])
+            c.close()
+            return
+        mod = readline(c)
+        if not mod:
+            c.sendall(b"dumps          \tNightly SQL dumps\n@RSYNCD: EXIT\n")
+        else:
+            c.sendall(MODULES.get(mod, (b"", b"@ERROR: Unknown module\n"))[1])
+        c.close()
+    redirect(monkeypatch, {873: serve(daemon)})
+    rows = cli.probe("10.0.0.5", args(skip=["veeam", "ndmp", "console", "agent"]))
+    assert rows[0]["item"] == "dumps" and len(rows[0]["files"]) == 4 and "4 entries: erp_2026-12-01.sql, configs/" in rows[0]["detail"]
+    assert {s["name"] for s in rows[0]["sensitive"]} == {"erp_2026-12-01.sql", "erp_2026-12-02.sql", "fileserver.vhdx"}
+    f = {x.check: x for x in cli.findings(rows)}
+    assert f["backup-rsync-anonymous"].severity == "critical" and "fileserver.vhdx" in f["backup-rsync-anonymous"].evidence["files"]["dumps"]
+    assert cli.probe("10.0.0.5", args(skip=["veeam", "ndmp", "console", "agent"], no_list=True))[0].get("files") is None

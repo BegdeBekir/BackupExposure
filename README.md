@@ -4,6 +4,10 @@
 
 **Ransomware operators destroy the backups first, and data thieves love them because everything is in one place. BackupExposure finds the backup systems a normal workstation can reach and the ones that hand data out without a password.**
 
+![BackupExposure — a real run](docs/demo.svg)
+
+<sub>A real run, recorded for this README — where it ran is in the window title and under [Tested against](#tested-against).</sub>
+
 Backups should be the most isolated systems of a network; in practice they are reachable from everywhere. Per host:
 
 * **rsync daemons** (873) — the module list, then each module is asked for without a password: `@RSYNCD: OK` means

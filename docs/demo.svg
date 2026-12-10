@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1209" height="384" viewBox="0 0 1209 384" role="img" aria-label="backupexposure — network lab (Samba AD + services)">
+<rect width="1209" height="384" rx="10" fill="#0d1117"/>
+<rect width="1209" height="30" rx="10" fill="#161b22"/><rect y="20" width="1209" height="10" fill="#161b22"/>
+<circle cx="18" cy="15" r="6" fill="#ff5f57"/><circle cx="38" cy="15" r="6" fill="#febc2e"/><circle cx="58" cy="15" r="6" fill="#28c840"/>
+<text x="604" y="19" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12">backupexposure — network lab (Samba AD + services)</text>
+<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" xml:space="preserve" style="white-space:pre">
+<text x="20" y="62"><tspan fill="#3fb950" font-weight="bold">$ </tspan><tspan fill="#e6edf3">backupexposure --from scan.json</tspan></text>
+<text x="20" y="89"><tspan fill="#79c0ff" font-weight="bold">HOST        PORT   PRODUCT                      MODULE / PORTS               ACCESS     DETAIL</tspan></text>
+<text x="20" y="107"><tspan fill="#484f58">----------  -----  ---------------------------  ---------------------------  ---------  ------------------------------------------------------------</tspan></text>
+<text x="20" y="125"><tspan fill="#c9d1d9">10.77.0.20  873    rsync daemon                 dumps                        anonymous  Nightly SQL dumps; 4 entries: erp_2026-12-01.sql, configs/,…</tspan></text>
+<text x="20" y="143"><tspan fill="#c9d1d9">10.77.0.20  873    rsync daemon                 sysstate                     password   DC system state</tspan></text>
+<text x="20" y="161"><tspan fill="#c9d1d9">10.77.0.50  4443   NAKIVO Backup &amp; Replication  NAKIVO Backup &amp; Replication             CVE-2024-48248 (unauthenticated file read, exploited in the…</tspan></text>
+<text x="20" y="179"><tspan fill="#c9d1d9">10.77.0.50  9102   Bacula / Bareos              9102                                    identified by port</tspan></text>
+<text x="20" y="197"><tspan fill="#c9d1d9">10.77.0.50  9401   Veeam Backup &amp; Replication   9392, 9401, 9419                        service ports open</tspan></text>
+<text x="20" y="215"><tspan fill="#c9d1d9">10.77.0.50  10000  NDMP agent                   NDMP v4                      connected  Backup Exec Remote Agent</tspan></text>
+<text x="20" y="251"><tspan fill="#79c0ff" font-weight="bold">SEVERITY  TARGET            FINDING</tspan></text>
+<text x="20" y="269"><tspan fill="#484f58">--------  ----------------  ---------------------------------------------------------------</tspan></text>
+<text x="20" y="287"><tspan fill="#ff5c5c" font-weight="bold">CRITICAL</tspan><tspan fill="#c9d1d9">  10.77.0.20:873    rsync modules readable without a password: dumps</tspan></text>
+<text x="20" y="305"><tspan fill="#ff9f43" font-weight="bold">HIGH</tspan><tspan fill="#c9d1d9">      10.77.0.50:9401   Veeam Backup &amp; Replication service reachable (9392, 9401, 9419)</tspan></text>
+<text x="20" y="323"><tspan fill="#f5d547" font-weight="bold">MEDIUM</tspan><tspan fill="#c9d1d9">    10.77.0.50:4443   NAKIVO Backup &amp; Replication reachable</tspan></text>
+<text x="20" y="341"><tspan fill="#f5d547" font-weight="bold">MEDIUM</tspan><tspan fill="#c9d1d9">    10.77.0.50:10000  NDMP agent answers (Backup Exec Remote Agent)</tspan></text>
+<text x="20" y="359"><tspan fill="#5dade2" font-weight="bold">LOW</tspan><tspan fill="#c9d1d9">       10.77.0.50:9102   Bacula / Bareos ports reachable (9102)</tspan></text>
+</g>
+</svg>
